@@ -15,7 +15,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "Unknown command: " << command << std::endl;
         return 1;
     }
-// Testing automatic Tekton CI trigger
+// Testing automatic Tekton CI trigger bla bla
     return 0;
 }
 
