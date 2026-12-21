@@ -69,6 +69,11 @@ spec:
       spec:
         pipelineRef:
           name: device-ci
+
+        # Use the IAM-enabled service account for TaskRun Pods
+        taskRunTemplate:
+          serviceAccountName: device-ci-sa
+
         params:
           - name: repo-url
             value: $(tt.params.repo-url)
@@ -92,7 +97,7 @@ metadata:
 spec:
   serviceAccountName: device-eventlistener-sa
 
-  # Expose EventListener using an AWS Network Load Balancer
+  # Expose EventListener using AWS Network Load Balancer
   resources:
     kubernetesResource:
       serviceType: LoadBalancer
