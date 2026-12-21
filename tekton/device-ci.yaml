@@ -1,4 +1,5 @@
 
+# Task: Clone, build, test and publish the device agent
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -10,41 +11,110 @@ spec:
     - name: revision
       type: string
       default: master
+    - name: artifact-bucket
+      type: string
+
   workspaces:
     - name: source
+
   steps:
+    # 1. Clone source code from GitHub
     - name: clone
       image: alpine/git:v2.45.2
       workingDir: $(workspaces.source.path)
       script: |
         #!/bin/sh
         set -eu
+
         git clone --depth 1 \
           --branch "$(params.revision)" \
           "$(params.repo-url)" .
-        echo "Source code cloned successfully"
 
+        git rev-parse HEAD > .git-commit-sha
+
+        echo "Source code cloned successfully"
+        echo "Commit: $(cat .git-commit-sha)"
+
+    # 2. Build the C++ agent
     - name: build
       image: gcc:13
       workingDir: $(workspaces.source.path)
       script: |
         #!/bin/sh
         set -eu
+
         apt-get update
         apt-get install -y --no-install-recommends cmake
+
         cmake -S . -B build
         cmake --build build --parallel 2
+
         echo "Build completed successfully"
 
+    # 3. Execute tests
     - name: test
       image: gcc:13
       workingDir: $(workspaces.source.path)
       script: |
         #!/bin/sh
         set -eu
+
         bash tests/test_agent.sh
 
+        echo "All tests passed"
+
+    # 4. Publish tested artifacts to S3
+    - name: publish-to-s3
+      image: amazon/aws-cli:2.27.41
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: AWS_DEFAULT_REGION
+          value: eu-north-1
+      script: |
+        #!/bin/sh
+        set -eu
+
+        COMMIT_SHA=$(cat .git-commit-sha)
+        ARTIFACT_DIR="device-agent/${COMMIT_SHA}"
+        DEST="s3://$(params.artifact-bucket)/${ARTIFACT_DIR}"
+
+        test -x build/gemd-agent
+
+        # Generate SHA-256 checksum
+        CHECKSUM=$(sha256sum build/gemd-agent | awk '{print $1}')
+        printf '%s  gemd-agent\n' "$CHECKSUM" \
+          > build/gemd-agent.sha256
+
+        # Generate build metadata
+        BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+        cat > build/build-metadata.json <<EOF
+        {
+          "repository": "$(params.repo-url)",
+          "requestedRevision": "$(params.revision)",
+          "commitSha": "${COMMIT_SHA}",
+          "artifact": "gemd-agent",
+          "sha256": "${CHECKSUM}",
+          "builtAtUtc": "${BUILT_AT}"
+        }
+        EOF
+
+        # Upload binary, checksum and metadata
+        aws s3 cp build/gemd-agent \
+          "${DEST}/gemd-agent" --sse AES256
+
+        aws s3 cp build/gemd-agent.sha256 \
+          "${DEST}/gemd-agent.sha256" --sse AES256
+
+        aws s3 cp build/build-metadata.json \
+          "${DEST}/build-metadata.json" --sse AES256
+
+        echo "Artifact published successfully!"
+        echo "Commit: ${COMMIT_SHA}"
+        echo "Location: ${DEST}"
+
 ---
+# Pipeline: Orchestrates the Task
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
@@ -53,20 +123,33 @@ spec:
   params:
     - name: repo-url
       type: string
+
     - name: revision
       type: string
       default: master
+
+    - name: artifact-bucket
+      type: string
+      default: terasky-device-artifacts-523772384991-1797835744
+
   workspaces:
     - name: source
+
   tasks:
     - name: build-and-test
       taskRef:
         name: device-build-test
+
       params:
         - name: repo-url
           value: $(params.repo-url)
+
         - name: revision
           value: $(params.revision)
+
+        - name: artifact-bucket
+          value: $(params.artifact-bucket)
+
       workspaces:
         - name: source
           workspace: source
